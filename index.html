@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#FF6B35" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Reels" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Reel Quest Tracker</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@300;400;600;700;800;900&display=swap" rel="stylesheet" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; margin: 0; padding: 0; }
+    html, body, #root { height: 100%; background: #0a0a0a; }
+    body { overscroll-behavior: none; }
+    ::-webkit-scrollbar { display: none; }
+    input[type=number]::-webkit-inner-spin-button,
+    input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; }
+    @keyframes fadeUp  { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes spin    { to { transform: rotate(360deg); } }
+    @keyframes pulse   { 0%,100%{box-shadow:0 0 0 0 #FF6B3544}50%{box-shadow:0 0 0 14px #FF6B3500} }
+    @keyframes popIn   { 0%{transform:scale(0.85);opacity:0}100%{transform:scale(1);opacity:1} }
+    @keyframes confettiBurst {
+      0%   { opacity:1; transform:translate(0,0) scale(1); }
+      100% { opacity:0; transform:translate(var(--dx),var(--dy)) scale(0.2); }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useCallback, useRef } = React;
+
+    /* ── constants ── */
+    const QUOTA    = { 0:2, 1:20, 2:2, 3:20, 4:20, 5:20, 6:2 };
+    const DAY_S    = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+    const DAY_F    = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+    const MONTHS   = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    const STORAGE_KEY = "reel-tracker-log-v1";
+
+    const toKey    = d => d.toISOString().slice(0,10);
+    const todayObj = () => { const d = new Date(); d.setHours(12,0,0,0); return d; };
+    const getQ     = d  => QUOTA[d.getDay()];
+
+    function dateFromKey(k) {
+      const [y,m,d] = k.split("-").map(Number);
+      return new Date(y, m-1, d, 12);
+    }
+    function getDays(y, m) { return new Date(y, m+1, 0).getDate(); }
+
+    function calcStreak(log) {
+      let s = 0, d = todayObj();
+      while (true) {
+        const k = toKey(d), q = getQ(d);
+        if ((log[k]||0) < q) break;
+        s++; d.setDate(d.getDate()-1);
+      }
+      return s;
+    }
+
+    /* ── Ring ── */
+    function Ring({ pct, size=180, stroke=14, color="#FF6B35", children }) {
+      const r = (size - stroke) / 2;
+      const circ = 2 * Math.PI * r;
+      const dash  = circ * Math.min(pct, 1);
+      const col   = pct >= 1 ? "#00E676" : color;
+      return (
+        <svg width={size} height={size} style={{display:"block",flexShrink:0}}>
+          <circle cx={size/2} cy={size/2} r={r} fill="none" stroke="#1e1e1e" strokeWidth={stroke}/>
+          <circle cx={size/2} cy={size/2} r={r} fill="none" stroke={col} strokeWidth={stroke}
+            strokeLinecap="round"
+            strokeDasharray={`${dash} ${circ}`}
+            transform={`rotate(-90 ${size/2} ${size/2})`}
+            style={{transition:"stroke-dasharray 0.5s ease"}}/>
+          <foreignObject x={stroke} y={stroke} width={size-stroke*2} height={size-stroke*2}>
+            <div xmlns="http://www.w3.org/1999/xhtml"
+              style={{width:"100%",height:"100%",display:"flex",alignItems:"center",
+                justifyContent:"center",flexDirection:"column"}}>
+              {children}
+            </div>
+          </foreignObject>
+        </svg>
+      );
+    }
+
+    /* ── Confetti ── */
+    function Confetti({ show }) {
+      if (!show) return null;
+      const cols = ["#FF6B35","#FFD600","#00E676","#40C4FF","#FF4081"];
+      const pieces = Array.from({length:22},(_,i) => ({
+        color: cols[i%5],
+        angle: (i/22)*360,
+        dist:  40 + Math.random()*30,
+        delay: Math.random()*0.25,
+      }));
+      return (
+        <div style={{position:"absolute",inset:0,pointerEvents:"none",overflow:"hidden",borderRadius:20}}>
+          {pieces.map((p,i) => (
+            <div key={i} style={{
+              position:"absolute", left:"50%", top:"40%",
+              width:7, height:7, borderRadius:2, background:p.color,
+              animation:`confettiBurst 0.9s ease-out ${p.delay}s forwards`,
+              "--dx": `${Math.cos(p.angle*Math.PI/180)*p.dist}px`,
+              "--dy": `${Math.sin(p.angle*Math.PI/180)*p.dist}px`,
+            }}/>
+          ))}
+        </div>
+      );
+    }
+
+    /* ═══════════════════════════════════════
+       MAIN APP
+    ═══════════════════════════════════════ */
+    function App() {
+      const [log,      setLog]      = useState({});
+      const [view,     setView]     = useState("today");
+      const [burst,    setBurst]    = useState(false);
+      const [loaded,   setLoaded]   = useState(false);
+      const [calYear,  setCalYear]  = useState(new Date().getFullYear());
+      const [calMonth, setCalMonth] = useState(new Date().getMonth());
+      const prevCount = useRef(0);
+
+      /* load */
+      useEffect(() => {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) setLog(JSON.parse(raw));
+        } catch(_) {}
+        setLoaded(true);
+      }, []);
+
+      const save = useCallback(nl => {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(nl)); } catch(_) {}
+      }, []);
+
+      const tKey  = toKey(todayObj());
+      const tDate = todayObj();
+      const quota = getQ(tDate);
+      const count = log[tKey] || 0;
+      const done  = count >= quota;
+      const streak = calcStreak(log);
+      const totalReels = Object.values(log).reduce((a,b)=>a+b,0);
+
+      const addReel = (n=1) => {
+        const next = Math.min(count+n, quota);
+        if (next === count) return;
+        const nl = {...log, [tKey]: next};
+        setLog(nl); save(nl);
+        if (next >= quota && count < quota) {
+          setBurst(true);
+          setTimeout(()=>setBurst(false), 1100);
+        }
+      };
+
+      const undoReel = () => {
+        if (count === 0) return;
+        const nl = {...log, [tKey]: count-1};
+        setLog(nl); save(nl);
+      };
+
+      const setManual = val => {
+        const v = Math.max(0, Math.min(quota, Number(val)||0));
+        const nl = {...log, [tKey]: v};
+        setLog(nl); save(nl);
+      };
+
+      /* week */
+      const weekData = () => {
+        const days = [];
+        const d = new Date(tDate);
+        d.setDate(d.getDate()-6);
+        for (let i=0; i<7; i++) {
+          const k=toKey(d), q=getQ(d);
+          days.push({key:k, label:DAY_S[d.getDay()], count:log[k]||0, quota:q, isToday:k===tKey});
+          d.setDate(d.getDate()+1);
+        }
+        return days;
+      };
+
+      if (!loaded) return (
+        <div style={{background:"#0a0a0a",height:"100vh",display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <div style={{width:36,height:36,border:"3px solid #FF6B35",borderTopColor:"transparent",borderRadius:"50%",animation:"spin 0.7s linear infinite"}}/>
+        </div>
+      );
+
+      const FF = "'Barlow Condensed', Impact, sans-serif";
+
+      return (
+        <div style={{background:"#0a0a0a",minHeight:"100vh",maxWidth:430,margin:"0 auto",
+          fontFamily:FF,color:"#f0ede8",userSelect:"none",position:"relative",
+          display:"flex",flexDirection:"column"}}>
+
+          {/* ── HEADER ── */}
+          <div style={{background:"#0f0f0f",padding:"env(safe-area-inset-top, 16px) 20px 0",
+            borderBottom:"1px solid #1a1a1a", animation:"fadeUp 0.4s ease"}}>
+            <div style={{paddingTop:8}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-end"}}>
+                <div>
+                  <div style={{fontSize:10,letterSpacing:4,color:"#FF6B35",textTransform:"uppercase",fontWeight:700}}>
+                    {DAY_F[tDate.getDay()]}
+                  </div>
+                  <div style={{fontSize:28,fontWeight:900,lineHeight:1,letterSpacing:-0.5}}>QUEST TRACKER</div>
+                </div>
+                <div style={{textAlign:"right"}}>
+                  <div style={{fontSize:9,color:"#444",letterSpacing:2,textTransform:"uppercase"}}>Streak</div>
+                  <div style={{fontSize:34,fontWeight:900,color:streak>0?"#FFD600":"#333",lineHeight:1}}>
+                    {streak}{streak>0?"🔥":""}
+                  </div>
+                </div>
+              </div>
+
+              {/* Stats Row */}
+              <div style={{display:"flex",gap:6,margin:"12px 0 0"}}>
+                {[
+                  {label:"Total Reels", val:totalReels, c:"#FF6B35"},
+                  {label:"Days Tracked", val:Object.keys(log).length, c:"#40C4FF"},
+                  {label:"Streak",       val:streak,    c:"#FFD600"},
+                ].map(s=>(
+                  <div key={s.label} style={{flex:1,background:"#141414",borderRadius:10,padding:"8px 0 6px",
+                    textAlign:"center",border:"1px solid #1e1e1e"}}>
+                    <div style={{fontSize:20,fontWeight:900,color:s.c,lineHeight:1}}>{s.val}</div>
+                    <div style={{fontSize:8,color:"#444",letterSpacing:1.5,textTransform:"uppercase",marginTop:2}}>{s.label}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Tabs */}
+              <div style={{display:"flex",gap:4,marginTop:12}}>
+                {["today","week","history"].map(t=>(
+                  <button key={t} onClick={()=>setView(t)}
+                    style={{flex:1,background:"none",border:"none",fontFamily:FF,fontSize:11,
+                      letterSpacing:2,textTransform:"uppercase",padding:"10px 0",cursor:"pointer",
+                      fontWeight:700,color:view===t?"#FF6B35":"#444",
+                      borderBottom:`2px solid ${view===t?"#FF6B35":"transparent"}`,
+                      transition:"all 0.2s"}}>
+                    {t==="today"?"Today":t==="week"?"Week":"Calendar"}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* ── CONTENT ── */}
+          <div style={{flex:1,overflowY:"auto",WebkitOverflowScrolling:"touch",
+            paddingBottom:"env(safe-area-inset-bottom, 20px)"}}>
+
+            {/* TODAY */}
+            {view==="today" && (
+              <div style={{padding:"20px 20px",animation:"fadeUp 0.35s ease"}}>
+
+                {/* Day badge */}
+                <div style={{display:"flex",justifyContent:"center",marginBottom:18}}>
+                  <span style={{fontSize:11,letterSpacing:3,padding:"5px 18px",borderRadius:20,
+                    textTransform:"uppercase",fontWeight:700,
+                    background:quota===20?"#FF6B3520":"#FFD60020",
+                    color:quota===20?"#FF6B35":"#FFD600",
+                    border:`1px solid ${quota===20?"#FF6B3544":"#FFD60044"}`}}>
+                    {quota===20?"⚡ Full Day — 20 Reels":`😌 Light Day — ${quota} Reels`}
+                  </span>
+                </div>
+
+                {/* Ring */}
+                <div style={{display:"flex",justifyContent:"center",position:"relative",marginBottom:24}}>
+                  <Confetti show={burst}/>
+                  <Ring pct={count/quota} size={180} stroke={14}>
+                    <div style={{textAlign:"center"}}>
+                      <div style={{fontSize:56,fontWeight:900,lineHeight:1,color:done?"#00E676":"#f0ede8"}}>{count}</div>
+                      <div style={{fontSize:15,color:"#555",fontWeight:600}}>/ {quota}</div>
+                      <div style={{fontSize:11,color:done?"#00E676":"#FF6B35",letterSpacing:2,textTransform:"uppercase",marginTop:2}}>
+                        {done?"DONE ✓":"REELS"}
+                      </div>
+                    </div>
+                  </Ring>
+                </div>
+
+                {/* Buttons */}
+                {!done && (
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+                    <button onClick={()=>addReel(1)}
+                      style={{padding:"18px 0",background:"#FF6B35",border:"none",color:"#fff",
+                        fontFamily:FF,fontWeight:900,fontSize:22,borderRadius:14,cursor:"pointer",
+                        animation:"pulse 2.5s infinite",transition:"transform 0.12s",active:{transform:"scale(0.93)"}}}>
+                      +1 Reel
+                    </button>
+                    <button onClick={()=>addReel(quota===20?5:1)}
+                      style={{padding:"18px 0",background:"#cc4e20",border:"none",color:"#fff",
+                        fontFamily:FF,fontWeight:900,fontSize:22,borderRadius:14,cursor:"pointer",
+                        transition:"transform 0.12s"}}>
+                      +{quota===20?5:1} Reels
+                    </button>
+                  </div>
+                )}
+                {!done && quota===20 && (
+                  <button onClick={()=>addReel(10)}
+                    style={{width:"100%",padding:"14px 0",background:"#8B2500",border:"none",color:"#ff9f80",
+                      fontFamily:FF,fontWeight:900,fontSize:20,borderRadius:14,cursor:"pointer",marginBottom:10,
+                      letterSpacing:1}}>
+                    +10 Reels
+                  </button>
+                )}
+
+                {done && (
+                  <div style={{background:"#00E67611",border:"1px solid #00E67633",borderRadius:16,
+                    padding:"20px",textAlign:"center",marginBottom:10,animation:"popIn 0.4s ease"}}>
+                    <div style={{fontSize:36}}>🎯</div>
+                    <div style={{fontSize:22,fontWeight:900,color:"#00E676",letterSpacing:1}}>QUEST COMPLETE!</div>
+                    <div style={{fontSize:13,color:"#555",marginTop:4,fontFamily:"Georgia,serif",fontWeight:400}}>
+                      You crushed today's quota. See you tomorrow!
+                    </div>
+                  </div>
+                )}
+
+                {/* Undo + manual */}
+                <div style={{display:"flex",gap:8,marginTop:4}}>
+                  <button onClick={undoReel} disabled={count===0}
+                    style={{flex:1,padding:"13px",borderRadius:12,border:"1px solid #222",background:"#111",
+                      color:count===0?"#2a2a2a":"#777",fontSize:13,fontWeight:700,cursor:count===0?"default":"pointer",
+                      letterSpacing:1,textTransform:"uppercase",fontFamily:FF}}>
+                    ← Undo
+                  </button>
+                  <div style={{flex:2,display:"flex",alignItems:"center",gap:6,background:"#111",
+                    border:"1px solid #222",borderRadius:12,padding:"0 14px"}}>
+                    <span style={{fontSize:11,color:"#444",textTransform:"uppercase",letterSpacing:1}}>Set:</span>
+                    <input type="number" min={0} max={quota} value={count}
+                      onChange={e=>setManual(e.target.value)}
+                      style={{flex:1,background:"transparent",border:"none",color:"#f0ede8",
+                        fontSize:20,fontWeight:900,fontFamily:FF,outline:"none",textAlign:"center"}}/>
+                    <span style={{fontSize:11,color:"#444"}}>/{quota}</span>
+                  </div>
+                </div>
+
+                {/* Progress bar */}
+                <div style={{marginTop:18}}>
+                  <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+                    <span style={{fontSize:10,color:"#444",letterSpacing:2,textTransform:"uppercase"}}>Progress</span>
+                    <span style={{fontSize:11,color:done?"#00E676":"#FF6B35",fontWeight:700}}>
+                      {Math.round((count/quota)*100)}%
+                    </span>
+                  </div>
+                  <div style={{height:5,background:"#1a1a1a",borderRadius:3,overflow:"hidden"}}>
+                    <div style={{height:"100%",
+                      width:`${Math.min((count/quota)*100,100)}%`,
+                      background:done?"#00E676":"linear-gradient(90deg,#FF6B35,#FF8C5A)",
+                      borderRadius:3,transition:"width 0.4s ease"}}/>
+                  </div>
+                </div>
+
+                {/* Remaining */}
+                {!done && (
+                  <div style={{marginTop:14,background:"#111",borderRadius:12,padding:"12px 16px",
+                    border:"1px solid #1a1a1a",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <span style={{fontSize:11,color:"#444",textTransform:"uppercase",letterSpacing:2}}>Remaining</span>
+                    <span style={{fontSize:26,fontWeight:900}}>
+                      {quota-count} <span style={{fontSize:13,color:"#555",fontWeight:600}}>to go</span>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* WEEK */}
+            {view==="week" && (
+              <div style={{padding:"20px",animation:"fadeUp 0.35s ease"}}>
+                <div style={{fontSize:11,color:"#444",letterSpacing:3,textTransform:"uppercase",marginBottom:14,fontWeight:700}}>Last 7 Days</div>
+                {weekData().map((day,i)=>{
+                  const pct = Math.min(day.count/day.quota,1);
+                  const isDone = day.count>=day.quota;
+                  const isFuture = day.key > tKey;
+                  return (
+                    <div key={day.key} style={{marginBottom:8,background:"#111",borderRadius:14,
+                      padding:"14px 16px",border:`1px solid ${day.isToday?"#FF6B3566":"#1a1a1a"}`,
+                      opacity:isFuture?0.3:1,animation:`fadeUp 0.3s ease ${i*0.06}s both`}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+                        <div style={{display:"flex",alignItems:"center",gap:8}}>
+                          <span style={{fontSize:14,fontWeight:800,
+                            color:day.isToday?"#FF6B35":isDone?"#00E676":"#f0ede8",letterSpacing:1}}>
+                            {day.label}
+                          </span>
+                          {day.isToday&&<span style={{fontSize:8,color:"#FF6B35",letterSpacing:2,border:"1px solid #FF6B3544",padding:"1px 5px",borderRadius:4}}>TODAY</span>}
+                          <span style={{fontSize:10,color:"#333"}}>
+                            {day.quota===20?"⚡":"😌"} {day.quota}
+                          </span>
+                        </div>
+                        <div style={{display:"flex",alignItems:"center",gap:5}}>
+                          <span style={{fontSize:20,fontWeight:900,color:isDone?"#00E676":"#f0ede8"}}>{day.count}</span>
+                          <span style={{fontSize:11,color:"#444"}}>/{day.quota}</span>
+                          {isDone&&<span style={{fontSize:14}}>✅</span>}
+                        </div>
+                      </div>
+                      <div style={{height:4,background:"#1a1a1a",borderRadius:2,overflow:"hidden"}}>
+                        <div style={{height:"100%",width:`${pct*100}%`,
+                          background:isDone?"#00E676":"linear-gradient(90deg,#FF6B35,#FF8C5A)",
+                          borderRadius:2,transition:"width 0.4s"}}/>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Week Summary */}
+                {(()=>{
+                  const days = weekData().filter(d=>d.key<=tKey);
+                  const comp = days.filter(d=>d.count>=d.quota).length;
+                  const totR = days.reduce((a,d)=>a+d.count,0);
+                  const totQ = days.reduce((a,d)=>a+d.quota,0);
+                  return (
+                    <div style={{marginTop:14,background:"#141414",borderRadius:14,padding:"16px",border:"1px solid #1e1e1e"}}>
+                      <div style={{fontSize:10,color:"#444",letterSpacing:3,textTransform:"uppercase",marginBottom:10}}>Week Summary</div>
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,textAlign:"center"}}>
+                        {[
+                          {l:"Days Done",  v:`${comp}/${days.length}`, c:"#00E676"},
+                          {l:"Reels Made", v:totR,                     c:"#FF6B35"},
+                          {l:"Complete",   v:totQ>0?`${Math.round((totR/totQ)*100)}%`:"0%", c:"#FFD600"},
+                        ].map(s=>(
+                          <div key={s.l}>
+                            <div style={{fontSize:26,fontWeight:900,color:s.c}}>{s.v}</div>
+                            <div style={{fontSize:8,color:"#444",textTransform:"uppercase",letterSpacing:1.5}}>{s.l}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
+            {/* CALENDAR */}
+            {view==="history" && (
+              <div style={{padding:"20px",animation:"fadeUp 0.35s ease"}}>
+                {/* Month nav */}
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+                  <button onClick={()=>{if(calMonth===0){setCalMonth(11);setCalYear(y=>y-1);}else setCalMonth(m=>m-1);}}
+                    style={{background:"#141414",border:"1px solid #222",borderRadius:10,color:"#888",
+                      width:38,height:38,fontSize:18,cursor:"pointer",fontFamily:FF}}>‹</button>
+                  <span style={{fontSize:18,fontWeight:800,letterSpacing:2,textTransform:"uppercase"}}>
+                    {MONTHS[calMonth]} {calYear}
+                  </span>
+                  <button onClick={()=>{if(calMonth===11){setCalMonth(0);setCalYear(y=>y+1);}else setCalMonth(m=>m+1);}}
+                    style={{background:"#141414",border:"1px solid #222",borderRadius:10,color:"#888",
+                      width:38,height:38,fontSize:18,cursor:"pointer",fontFamily:FF}}>›</button>
+                </div>
+
+                {/* Day headers */}
+                <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3,marginBottom:4}}>
+                  {DAY_S.map(d=>(
+                    <div key={d} style={{textAlign:"center",fontSize:9,color:"#333",letterSpacing:2,fontWeight:700,padding:"3px 0"}}>
+                      {d}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Grid */}
+                {(()=>{
+                  const firstDay = new Date(calYear,calMonth,1).getDay();
+                  const total    = getDays(calYear,calMonth);
+                  const cells    = [];
+                  for(let i=0;i<firstDay;i++) cells.push(null);
+                  for(let d=1;d<=total;d++) cells.push(d);
+                  while(cells.length%7!==0) cells.push(null);
+                  const rows=[];
+                  for(let i=0;i<cells.length;i+=7) rows.push(cells.slice(i,i+7));
+                  return (
+                    <div style={{display:"flex",flexDirection:"column",gap:3}}>
+                      {rows.map((row,ri)=>(
+                        <div key={ri} style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3}}>
+                          {row.map((day,ci)=>{
+                            if(!day) return <div key={ci}/>;
+                            const dt = new Date(calYear,calMonth,day,12);
+                            const k  = toKey(dt);
+                            const q  = getQ(dt);
+                            const c  = log[k]||0;
+                            const isDone   = c>=q;
+                            const isT      = k===tKey;
+                            const isFuture = k>tKey;
+                            const pct = Math.min(c/q,1);
+                            return (
+                              <div key={ci} style={{
+                                aspectRatio:"1",borderRadius:8,display:"flex",flexDirection:"column",
+                                alignItems:"center",justifyContent:"center",position:"relative",overflow:"hidden",
+                                background:isDone?"#00E67618":isFuture?"#0a0a0a":c>0?"#FF6B3510":"#111",
+                                border:`1px solid ${isT?"#FF6B35":isDone?"#00E67640":"#181818"}`,
+                              }}>
+                                {!isFuture&&pct>0&&(
+                                  <div style={{position:"absolute",bottom:0,left:0,right:0,
+                                    height:`${pct*100}%`,
+                                    background:isDone?"#00E67610":"#FF6B3510",transition:"height 0.3s"}}/>
+                                )}
+                                <span style={{fontSize:11,fontWeight:800,position:"relative",
+                                  color:isT?"#FF6B35":isDone?"#00E676":isFuture?"#1e1e1e":"#555"}}>
+                                  {day}
+                                </span>
+                                {isDone&&<span style={{fontSize:7,position:"absolute",bottom:2,color:"#00E676"}}>✓</span>}
+                                {!isFuture&&!isDone&&c>0&&(
+                                  <span style={{fontSize:7,position:"absolute",bottom:2,color:"#FF6B35"}}>{c}</span>
+                                )}
+                                {isT&&<div style={{position:"absolute",top:3,right:3,width:4,height:4,borderRadius:"50%",background:"#FF6B35"}}/>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
+                {/* Legend */}
+                <div style={{display:"flex",gap:14,marginTop:14,justifyContent:"center"}}>
+                  {[
+                    {bg:"#00E67618",br:"#00E67640",label:"Complete"},
+                    {bg:"#FF6B3510",br:"#181818", label:"Partial"},
+                    {bg:"#111",    br:"#181818", label:"Missed"},
+                  ].map(l=>(
+                    <div key={l.label} style={{display:"flex",alignItems:"center",gap:5}}>
+                      <div style={{width:11,height:11,borderRadius:3,background:l.bg,border:`1px solid ${l.br}`}}/>
+                      <span style={{fontSize:9,color:"#444",textTransform:"uppercase",letterSpacing:1.5}}>{l.label}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Month stats */}
+                {(()=>{
+                  const prefix = `${calYear}-${String(calMonth+1).padStart(2,"0")}`;
+                  const keys   = Object.keys(log).filter(k=>k.startsWith(prefix));
+                  const totR   = keys.reduce((a,k)=>a+(log[k]||0),0);
+                  const comp   = keys.filter(k=>{const d=dateFromKey(k);return(log[k]||0)>=getQ(d);}).length;
+                  return (
+                    <div style={{marginTop:14,background:"#111",borderRadius:14,padding:"14px 16px",
+                      border:"1px solid #1a1a1a",display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+                      <div style={{textAlign:"center"}}>
+                        <div style={{fontSize:28,fontWeight:900,color:"#FF6B35"}}>{totR}</div>
+                        <div style={{fontSize:8,color:"#444",textTransform:"uppercase",letterSpacing:2}}>Reels This Month</div>
+                      </div>
+                      <div style={{textAlign:"center"}}>
+                        <div style={{fontSize:28,fontWeight:900,color:"#00E676"}}>{comp}</div>
+                        <div style={{fontSize:8,color:"#444",textTransform:"uppercase",letterSpacing:2}}>Full Days Done</div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+
+    /* ── Register service worker ── */
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
+      });
+    }
+  </script>
+</body>
+</html>
